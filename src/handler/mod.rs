@@ -252,11 +252,46 @@ impl BudgetService for BudgetHandler {
         }))
     }
 
+    async fn delete_org_budgets_admin(
+        &self,
+        request: Request<crate::pb::service::budget::DeleteOrgBudgetsAdminRequest>,
+    ) -> Result<Response<crate::pb::service::budget::DeleteOrgBudgetsAdminResponse>, Status> {
+        validate::user_id_from_metadata(request.metadata())?;
+        if validate::user_type_from_metadata(request.metadata()).as_deref() != Some("super_admin") {
+            return Err(Status::permission_denied("Super admin permission required"));
+        }
+        let req = request.into_inner();
+        let deleted = self.biz.delete_org_budgets_admin(&req.org_id).await?;
+        Ok(Response::new(
+            crate::pb::service::budget::DeleteOrgBudgetsAdminResponse { deleted },
+        ))
+    }
+
+    async fn count_org_budgets_admin(
+        &self,
+        request: Request<crate::pb::service::budget::DeleteOrgBudgetsAdminRequest>,
+    ) -> Result<Response<crate::pb::service::budget::CountOrgBudgetsAdminResponse>, Status> {
+        validate::user_id_from_metadata(request.metadata())?;
+        if validate::user_type_from_metadata(request.metadata()).as_deref() != Some("super_admin") {
+            return Err(Status::permission_denied("Super admin permission required"));
+        }
+        let req = request.into_inner();
+        let (budgets, members) = self.biz.count_org_budgets_admin(&req.org_id).await?;
+        Ok(Response::new(
+            crate::pb::service::budget::CountOrgBudgetsAdminResponse { budgets, members },
+        ))
+    }
+
     async fn list_budgets_admin(
         &self,
         request: Request<ListBudgetsAdminRequest>,
     ) -> Result<Response<ListBudgetsAdminResponse>, Status> {
         let caller_id = validate::user_id_from_metadata(request.metadata())?;
+        // Platform-wide listing: super admins only. `x-user-type` is set by the
+        // gateway from a verified token.
+        if validate::user_type_from_metadata(request.metadata()).as_deref() != Some("super_admin") {
+            return Err(Status::permission_denied("Super admin permission required"));
+        }
         let req = request.into_inner();
         let (budgets, total) = self
             .biz

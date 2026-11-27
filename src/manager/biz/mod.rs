@@ -501,6 +501,37 @@ impl BudgetBiz {
         Ok((rows.into_iter().map(map_budget).collect(), meta))
     }
 
+    /// Soft-delete (with cascade) every live budget of an organization.
+    /// Safe to call again: already-deleted budgets are not touched.
+    pub async fn delete_org_budgets_admin(&self, org_id: &str) -> Result<i32, Status> {
+        if org_id.trim().is_empty() {
+            return Err(Status::invalid_argument("org_id must not be empty"));
+        }
+        let ids = self
+            .repo
+            .live_budget_ids_for_org(org_id)
+            .await
+            .map_err(Self::internal)?;
+        let mut deleted = 0;
+        for id in &ids {
+            self.repo
+                .delete_budget_cascade(id)
+                .await
+                .map_err(Self::internal)?;
+            deleted += 1;
+        }
+        Ok(deleted)
+    }
+
+    pub async fn count_org_budgets_admin(&self, org_id: &str) -> Result<(i32, i32), Status> {
+        let (budgets, members) = self
+            .repo
+            .org_budget_counts(org_id)
+            .await
+            .map_err(Self::internal)?;
+        Ok((budgets as i32, members as i32))
+    }
+
     pub async fn list_budgets_admin(
         &self,
         caller_id: &str,

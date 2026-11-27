@@ -216,6 +216,34 @@ impl BudgetRepository {
         Ok(())
     }
 
+    /// Ids of live budgets owned by an organization.
+    pub async fn live_budget_ids_for_org(&self, org_id: &str) -> Result<Vec<String>> {
+        let rows: Vec<(String,)> =
+            sqlx::query_as("SELECT id FROM budgets WHERE org_id = ? AND deleted_at IS NULL")
+                .bind(org_id)
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows.into_iter().map(|r| r.0).collect())
+    }
+
+    /// (live budgets, distinct members across them) for an organization.
+    pub async fn org_budget_counts(&self, org_id: &str) -> Result<(i64, i64)> {
+        let budgets: (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM budgets WHERE org_id = ? AND deleted_at IS NULL")
+                .bind(org_id)
+                .fetch_one(&self.pool)
+                .await?;
+        let members: (i64,) = sqlx::query_as(
+            "SELECT COUNT(DISTINCT m.user_id) FROM budget_members m \
+             JOIN budgets b ON b.id = m.budget_id \
+             WHERE b.org_id = ? AND b.deleted_at IS NULL",
+        )
+        .bind(org_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok((budgets.0, members.0))
+    }
+
     pub async fn delete_budget(&self, budget_id: &str) -> Result<()> {
         let now = now_unix();
         sqlx::query(
