@@ -216,6 +216,34 @@ impl BudgetRepository {
         Ok(())
     }
 
+    /// Ids of live budgets owned by an organization.
+    pub async fn live_budget_ids_for_org(&self, org_id: &str) -> Result<Vec<String>> {
+        let rows: Vec<(String,)> =
+            sqlx::query_as("SELECT id FROM budgets WHERE org_id = ? AND deleted_at IS NULL")
+                .bind(org_id)
+                .fetch_all(&self.pool)
+                .await?;
+        Ok(rows.into_iter().map(|r| r.0).collect())
+    }
+
+    /// (live budgets, distinct members across them) for an organization.
+    pub async fn org_budget_counts(&self, org_id: &str) -> Result<(i64, i64)> {
+        let budgets: (i64,) =
+            sqlx::query_as("SELECT COUNT(*) FROM budgets WHERE org_id = ? AND deleted_at IS NULL")
+                .bind(org_id)
+                .fetch_one(&self.pool)
+                .await?;
+        let members: (i64,) = sqlx::query_as(
+            "SELECT COUNT(DISTINCT m.user_id) FROM budget_members m \
+             JOIN budgets b ON b.id = m.budget_id \
+             WHERE b.org_id = ? AND b.deleted_at IS NULL",
+        )
+        .bind(org_id)
+        .fetch_one(&self.pool)
+        .await?;
+        Ok((budgets.0, members.0))
+    }
+
     pub async fn delete_budget(&self, budget_id: &str) -> Result<()> {
         let now = now_unix();
         sqlx::query(
@@ -586,8 +614,8 @@ impl BudgetRepository {
                   0 AS current_spend,
                   b.is_private, b.period_start_day, b.timezone,
                   COALESCE(ia.asset_count, 0) AS asset_count,
-                  COALESCE(ip.total_current_value, 0) AS total_current_value,
-                  COALESCE(ip.total_cost_basis, 0) AS total_cost_basis
+                  0 AS total_current_value,
+                  0 AS total_cost_basis
                FROM budgets b
                LEFT JOIN budget_members bm ON bm.budget_id = BINARY b.id AND bm.user_id = ''
                LEFT JOIN budget_envelope_limits el ON el.budget_id = BINARY b.id
@@ -602,14 +630,6 @@ impl BudgetRepository {
                    WHERE deleted_at IS NULL
                    GROUP BY budget_id
                ) ia ON ia.budget_id = BINARY b.id
-               LEFT JOIN (
-                   SELECT budget_id,
-                          SUM(COALESCE(current_value, 0)) AS total_current_value,
-                          SUM(COALESCE(cost_basis, 0)) AS total_cost_basis
-                   FROM invest_assets
-                   WHERE deleted_at IS NULL
-                   GROUP BY budget_id
-               ) ip ON ip.budget_id = BINARY b.id
                WHERE b.deleted_at IS NULL{}{}{}
                ORDER BY b.created_at DESC
                LIMIT ? OFFSET ?"#,
@@ -916,83 +936,53 @@ impl BudgetRepository {
         Ok(rows)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    /// Sets the fields present in `req` (unset fields keep their value).
     pub async fn update_invest_asset(
         &self,
-        asset_id: &str,
-        name: Option<&str>,
-        annual_rate: Option<f64>,
-        maturity_date: Option<&str>,
-        bank_name: Option<&str>,
-        quantity: Option<f64>,
-        unit: Option<&str>,
-        cost_basis_per_unit: Option<i64>,
-        avg_cost_per_share: Option<i64>,
-        notes: Option<&str>,
+        req: &crate::pb::service::budget::UpdateInvestAssetRequest,
     ) -> Result<crate::converters::DbInvestAsset> {
-        let now = now_unix();
-        let mut parts: Vec<String> = vec!["updated_at = ?".to_string()];
-        if name.is_some() {
-            parts.push("name = ?".to_string());
+        enum V<'a> {
+            S(&'a str),
+            F(f64),
+            I(i64),
         }
-        if annual_rate.is_some() {
-            parts.push("annual_rate = ?".to_string());
-        }
-        if maturity_date.is_some() {
-            parts.push("maturity_date = ?".to_string());
-        }
-        if bank_name.is_some() {
-            parts.push("bank_name = ?".to_string());
-        }
-        if quantity.is_some() {
-            parts.push("quantity = ?".to_string());
-        }
-        if unit.is_some() {
-            parts.push("unit = ?".to_string());
-        }
-        if cost_basis_per_unit.is_some() {
-            parts.push("cost_basis_per_unit = ?".to_string());
-        }
-        if avg_cost_per_share.is_some() {
-            parts.push("avg_cost_per_share = ?".to_string());
-        }
-        if notes.is_some() {
-            parts.push("notes = ?".to_string());
-        }
+        let fields: [(&str, Option<V>); 15] = [
+            ("name", req.name.as_deref().map(V::S)),
+            ("principal", req.principal.map(V::I)),
+            ("annual_rate", req.annual_rate.map(V::F)),
+            ("interest_type", req.interest_type.as_deref().map(V::S)),
+            ("start_date", req.start_date.as_deref().map(V::S)),
+            ("maturity_date", req.maturity_date.as_deref().map(V::S)),
+            ("bank_name", req.bank_name.as_deref().map(V::S)),
+            ("quantity", req.quantity.map(V::F)),
+            ("unit", req.unit.as_deref().map(V::S)),
+            ("cost_basis_per_unit", req.cost_basis_per_unit.map(V::I)),
+            ("ticker", req.ticker.as_deref().map(V::S)),
+            ("exchange", req.exchange.as_deref().map(V::S)),
+            ("avg_cost_per_share", req.avg_cost_per_share.map(V::I)),
+            ("purchase_date", req.purchase_date.as_deref().map(V::S)),
+            ("notes", req.notes.as_deref().map(V::S)),
+        ];
+        let set: Vec<(&str, V)> = fields
+            .into_iter()
+            .filter_map(|(c, v)| v.map(|v| (c, v)))
+            .collect();
         let sql = format!(
-            "UPDATE invest_assets SET {} WHERE id = ? AND deleted_at IS NULL",
-            parts.join(", ")
+            "UPDATE invest_assets SET updated_at = ?{} WHERE id = ? AND deleted_at IS NULL",
+            set.iter()
+                .map(|(c, _)| format!(", {c} = ?"))
+                .collect::<String>()
         );
-        let mut q = sqlx::query(&sql).bind(now);
-        if let Some(v) = name {
-            q = q.bind(v);
+        let mut q = sqlx::query(&sql).bind(now_unix());
+        for (_, v) in set {
+            q = match v {
+                V::S(v) => q.bind(v),
+                V::F(v) => q.bind(v),
+                V::I(v) => q.bind(v),
+            };
         }
-        if let Some(v) = annual_rate {
-            q = q.bind(v);
-        }
-        if let Some(v) = maturity_date {
-            q = q.bind(v);
-        }
-        if let Some(v) = bank_name {
-            q = q.bind(v);
-        }
-        if let Some(v) = quantity {
-            q = q.bind(v);
-        }
-        if let Some(v) = unit {
-            q = q.bind(v);
-        }
-        if let Some(v) = cost_basis_per_unit {
-            q = q.bind(v);
-        }
-        if let Some(v) = avg_cost_per_share {
-            q = q.bind(v);
-        }
-        if let Some(v) = notes {
-            q = q.bind(v);
-        }
-        q.bind(asset_id).execute(&self.pool).await?;
-        self.get_invest_asset(asset_id).await
+        q.bind(&req.asset_id).execute(&self.pool).await?;
+        self.get_invest_asset(&req.asset_id).await
     }
 
     pub async fn delete_invest_asset(&self, asset_id: &str) -> Result<()> {
