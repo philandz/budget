@@ -1030,20 +1030,10 @@ impl BudgetBiz {
             user_type,
         )
         .await?;
+        validate_invest_update(req)?;
         let db = self
             .repo
-            .update_invest_asset(
-                asset_id,
-                req.name.as_deref(),
-                req.annual_rate,
-                req.maturity_date.as_deref(),
-                req.bank_name.as_deref(),
-                req.quantity,
-                req.unit.as_deref(),
-                req.cost_basis_per_unit,
-                req.avg_cost_per_share,
-                req.notes.as_deref(),
-            )
+            .update_invest_asset(req)
             .await
             .map_err(Self::internal)?;
         let (cv, cb, pnl, pct, lu) = self.compute_asset_value(&db).await?;
@@ -1267,4 +1257,61 @@ impl BudgetBiz {
             _ => Ok((0, 0, 0, 0.0, String::new())),
         }
     }
+}
+
+/// Checks the fields an invest-asset update sets (unset fields are not checked).
+fn validate_invest_update(
+    req: &crate::pb::service::budget::UpdateInvestAssetRequest,
+) -> Result<(), Status> {
+    let bad = |m: &str| Err(Status::invalid_argument(m.to_string()));
+    let is_date = |d: &str| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").is_ok();
+    if req.name.as_deref().is_some_and(|n| n.trim().is_empty()) {
+        return bad("name must not be empty");
+    }
+    if req.principal.is_some_and(|v| v <= 0) {
+        return bad("principal must be greater than 0");
+    }
+    if req.annual_rate.is_some_and(|v| !(0.0..=1.0).contains(&v)) {
+        return bad("annual_rate must be between 0 and 1");
+    }
+    if req.quantity.is_some_and(|v| v.is_nan() || v <= 0.0) {
+        return bad("quantity must be greater than 0");
+    }
+    if req.cost_basis_per_unit.is_some_and(|v| v < 0)
+        || req.avg_cost_per_share.is_some_and(|v| v < 0)
+    {
+        return bad("cost must not be negative");
+    }
+    if req
+        .interest_type
+        .as_deref()
+        .is_some_and(|v| !matches!(v, "simple" | "compound"))
+    {
+        return bad("interest_type must be simple or compound");
+    }
+    if req
+        .exchange
+        .as_deref()
+        .is_some_and(|v| !matches!(v, "HOSE" | "HNX" | "UPCOM"))
+    {
+        return bad("exchange must be HOSE, HNX or UPCOM");
+    }
+    if req.ticker.as_deref().is_some_and(|v| v.trim().is_empty()) {
+        return bad("ticker must not be empty");
+    }
+    // A maturity or purchase date may be cleared with ""; a start date may not.
+    for (field, d, clearable) in [
+        ("start_date", &req.start_date, false),
+        ("maturity_date", &req.maturity_date, true),
+        ("purchase_date", &req.purchase_date, true),
+    ] {
+        if d.as_deref()
+            .is_some_and(|d| !(clearable && d.is_empty()) && !is_date(d))
+        {
+            return Err(Status::invalid_argument(format!(
+                "{field} must be YYYY-MM-DD"
+            )));
+        }
+    }
+    Ok(())
 }

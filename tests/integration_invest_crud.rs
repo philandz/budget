@@ -222,18 +222,11 @@ async fn update_asset(
     new_quantity: f64,
 ) -> budget::converters::DbInvestAsset {
     let repo = make_repo().await;
-    repo.update_invest_asset(
-        &asset_id,
-        None,               // name: unchanged
-        None,               // annual_rate: unchanged
-        None,               // maturity_date: unchanged
-        None,               // bank_name: unchanged
-        Some(new_quantity), // quantity: updated
-        None,               // unit: unchanged
-        None,               // cost_basis_per_unit: unchanged
-        None,               // avg_cost_per_share: unchanged
-        None,               // notes: unchanged
-    )
+    repo.update_invest_asset(&budget::pb::service::budget::UpdateInvestAssetRequest {
+        asset_id,
+        quantity: Some(new_quantity),
+        ..Default::default()
+    })
     .await
     .expect("update_asset failed")
 }
@@ -776,4 +769,46 @@ async fn refresh_records_native_currency_not_vnd() {
         "USD",
         "price observation currency must match asset native currency (USD), not hardcoded VND"
     );
+}
+
+/// QA 2026-12-04: editing a savings deposit's principal (10M → 12M) saved the name only.
+#[tokio::test]
+#[ignore = "requires DATABASE_URL; run with `--ignored`"]
+async fn invest_update_sets_every_editable_field() {
+    let url = std::env::var("DATABASE_URL").expect("DATABASE_URL must be set for --ignored tests");
+    let pool = MySqlPool::connect(&url).await.expect("connect");
+    let budget_id = seed_budget(&pool).await;
+    let a = create_asset(
+        &pool,
+        budget_id,
+        "Sổ tiết kiệm",
+        AssetType::SavingsDeposit,
+        1.0,
+    )
+    .await;
+    let repo = make_repo().await;
+    let got = repo
+        .update_invest_asset(&budget::pb::service::budget::UpdateInvestAssetRequest {
+            asset_id: a.id.clone(),
+            name: Some("Sổ tiết kiệm ACB".into()),
+            principal: Some(12_000_000),
+            interest_type: Some("compound".into()),
+            start_date: Some("2024-02-01".into()),
+            ticker: Some("VNM".into()),
+            exchange: Some("HOSE".into()),
+            purchase_date: Some("2024-02-02".into()),
+            ..Default::default()
+        })
+        .await
+        .expect("update");
+    assert_eq!(got.name, "Sổ tiết kiệm ACB");
+    assert_eq!(got.principal, Some(12_000_000));
+    assert_eq!(got.interest_type.as_deref(), Some("compound"));
+    assert_eq!(got.start_date.as_deref(), Some("2024-02-01"));
+    assert_eq!(got.ticker.as_deref(), Some("VNM"));
+    assert_eq!(got.exchange.as_deref(), Some("HOSE"));
+    assert_eq!(got.purchase_date.as_deref(), Some("2024-02-02"));
+    // Fields not sent keep their value.
+    assert_eq!(got.annual_rate, Some(0.05));
+    assert_eq!(got.bank_name.as_deref(), Some("Test Bank"));
 }
