@@ -169,6 +169,10 @@ message BulkImportRow {
   string    category_id = 5;
   repeated string tags  = 6;
   string    notes       = 7;
+  // Optional, chosen by the client and kept across retries of the same row (quick add): a
+  // row whose key this budget already stored returns that entry instead of a second one.
+  // Up to 64 characters of [A-Za-z0-9_-].
+  string    client_key  = 8;
 }
 
 message BulkImportEntriesRequest {
