@@ -226,6 +226,9 @@ message ForceCloseBudgetResponse { Budget budget = 1; }
 
 // Archive / reopen a sharing budget (Owner/Manager). status: "active" | "archived".
 message SetBudgetStatusRequest  { string budget_id = 1; string status = 2; }
+message DeleteOrgBudgetsAdminRequest  { string org_id = 1; }
+message DeleteOrgBudgetsAdminResponse { int32 deleted = 1; }
+message CountOrgBudgetsAdminResponse  { int32 budgets = 1; int32 members = 2; }
 message SetBudgetStatusResponse { Budget budget = 1; }
 
 // Internal: lets other services guard writes on archived budgets (guests included).
@@ -382,16 +385,23 @@ message CreateInvestAssetRequest {
   optional string notes               = 41;
 }
 
+// Unset fields keep their value. Numbers follow InvestAsset.
 message UpdateInvestAssetRequest {
   string asset_id              = 1;
   optional string name               = 2;
+  optional int64  principal          = 10;  // > 0
   optional double annual_rate        = 11;
+  optional string interest_type      = 12;  // simple | compound
+  optional string start_date         = 13;  // YYYY-MM-DD
   optional string maturity_date      = 14;
   optional string bank_name          = 15;
   optional double quantity           = 20;
   optional string unit               = 21;
   optional int64  cost_basis_per_unit = 22;
+  optional string ticker             = 30;
+  optional string exchange           = 31;  // HOSE | HNX | UPCOM
   optional int64  avg_cost_per_share  = 32;
+  optional string purchase_date      = 40;  // YYYY-MM-DD
   optional string notes              = 41;
 }
 
@@ -451,6 +461,11 @@ service BudgetService {
 
   // Archive/reopen a sharing budget (Owner/Manager only)
   rpc SetBudgetStatus(SetBudgetStatusRequest) returns (SetBudgetStatusResponse) {}
+  // Super admin: soft-delete every budget of a deleted organization
+  // (idempotent; budgets already deleted are skipped).
+  rpc DeleteOrgBudgetsAdmin(DeleteOrgBudgetsAdminRequest) returns (DeleteOrgBudgetsAdminResponse) {}
+  // Super admin: how many live budgets an organization has (delete impact).
+  rpc CountOrgBudgetsAdmin(DeleteOrgBudgetsAdminRequest) returns (CountOrgBudgetsAdminResponse) {}
   // Internal status lookup (no membership check)
   rpc GetBudgetStatus(GetBudgetStatusRequest) returns (GetBudgetStatusResponse) {}
 

@@ -169,6 +169,10 @@ message BulkImportRow {
   string    category_id = 5;
   repeated string tags  = 6;
   string    notes       = 7;
+  // Optional, chosen by the client and kept across retries of the same row (quick add): a
+  // row whose key this budget already stored returns that entry instead of a second one.
+  // Up to 64 characters of [A-Za-z0-9_-].
+  string    client_key  = 8;
 }
 
 message BulkImportEntriesRequest {
@@ -224,6 +228,15 @@ message CreateRecurringEntryRequest {
   repeated string tags     = 7;
   string    notes          = 8;
   string    recurrence_rule = 9;  // RRULE e.g. "FREQ=MONTHLY;INTERVAL=1"
+}
+
+// Recurring templates (is_recurring = true) of the caller's budgets. budget_ids: 1..50,
+// the caller must be a member of each.
+message ListRecurringRequest {
+  repeated string budget_ids = 1;
+}
+message ListRecurringResponse {
+  repeated Entry items = 1;
 }
 
 message UpdateRecurrenceRuleRequest {
@@ -467,6 +480,10 @@ service EntryService {
   }
   rpc CancelRecurrence(CancelRecurrenceRequest) returns (Entry) {
     option (google.api.http) = { delete: "/entries/{entry_id}/recurrence" };
+  }
+  // Recurring templates of the given budgets, soonest next occurrence first (plan 2026-12-01 M0.4).
+  rpc ListRecurring(ListRecurringRequest) returns (ListRecurringResponse) {
+    option (google.api.http) = { get: "/entries/recurring" };
   }
 
   // Split
